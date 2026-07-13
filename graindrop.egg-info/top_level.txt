@@ -1,2 +1,0 @@
-graindrop_mcp
-graindrop_watcher
