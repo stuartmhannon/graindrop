@@ -1,0 +1,7 @@
+venv/
+__pycache__/
+*.pyc
+audio/
+transcripts/
+_archive/
+manifest.json

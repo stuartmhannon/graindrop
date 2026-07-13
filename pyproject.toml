@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[project]
+name = "graindrop"
+version = "0.1.0"
+description = "Audio capture pipeline — transcribe voice memos and serve audio+transcript via MCP"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.10"
+authors = [
+    {name = "Grainworks", email = "hello@grainworks.tech"},
+]
+dependencies = [
+    "mcp>=1.0.0",
+]
+keywords = ["mcp", "voice-memos", "transcription", "whisper", "audio"]
+
+[project.urls]
+Homepage = "https://github.com/stuartmhannon/graindrop"
+Repository = "https://github.com/stuartmhannon/graindrop"
+
+[project.scripts]
+graindrop-mcp = "graindrop_mcp:main"
