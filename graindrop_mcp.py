@@ -2,8 +2,8 @@
 """
 graindrop_mcp.py — MCP server for Graindrop audio capture pipeline.
 
-Provides tools + resources over HTTP SSE transport so any agent (Hermes,
-Claude, etc.) can discover and consume processed voice recordings.
+Provides tools over HTTP SSE transport so any agent (Hermes, Claude, etc.)
+can discover and consume processed voice recordings.
 
 Usage:
   python3 graindrop_mcp.py [--port 8648] [--dir ~/grain/reference/graindrop]
@@ -20,7 +20,6 @@ import time
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.utilities.types import Audio
 
 # ── Config ───────────────────────────────────────────────────────────────────
 DEFAULT_PORT = 8648
@@ -35,7 +34,17 @@ MANIFEST_PATH: Path = None
 AUDIO_DIR: Path = None
 TRANSCRIPT_DIR: Path = None
 
-# ── Manifest helpers ─────────────────────────────────────────────────────────
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Graindrop MCP Server")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="HTTP SSE port")
+    parser.add_argument(
+        "--dir",
+        type=str,
+        default=DEFAULT_DATA_DIR,
+        help="Graindrop data directory",
+    )
+    return parser.parse_args()
 
 
 def load_manifest() -> list[dict]:
@@ -69,23 +78,10 @@ def transcript_path_for(rec: dict) -> Path:
     return TRANSCRIPT_DIR / rec.get("transcript_file", "")
 
 
-# ── Tool implementations ─────────────────────────────────────────────────────
-
-
-def tool_graindrop_list(limit: int = 50) -> str:
-    """List all recordings, newest first."""
-    recordings = load_manifest()[:limit]
-    return json.dumps(_clean_for_list(recordings), indent=2)
-
-
-def tool_graindrop_list_unread(limit: int = 50) -> str:
-    """List only unacknowledged recordings, newest first."""
-    recordings = [r for r in load_manifest() if not r.get("acked", False)][:limit]
-    return json.dumps(_clean_for_list(recordings), indent=2)
+# ── Tool implementations (plain functions, no decorator) ───────────────────
 
 
 def _clean_for_list(recordings: list[dict]) -> list[dict]:
-    """Strip internal fields; expose only what an agent needs."""
     return [
         {
             "id": r["id"],
@@ -100,6 +96,18 @@ def _clean_for_list(recordings: list[dict]) -> list[dict]:
         }
         for r in recordings
     ]
+
+
+def tool_graindrop_list(limit: int = 50) -> str:
+    """List all recordings, newest first."""
+    recordings = load_manifest()[:limit]
+    return json.dumps(_clean_for_list(recordings), indent=2)
+
+
+def tool_graindrop_list_unread(limit: int = 50) -> str:
+    """List only unacknowledged recordings, newest first."""
+    recordings = [r for r in load_manifest() if not r.get("acked", False)][:limit]
+    return json.dumps(_clean_for_list(recordings), indent=2)
 
 
 def tool_graindrop_get_transcript(recording_id: str) -> str:
@@ -125,7 +133,7 @@ def tool_graindrop_get_audio(recording_id: str):
     apath = audio_path_for(rec)
     if not apath.exists():
         return json.dumps({"error": "Audio file not found on disk"})
-    # Return Audio helper — FastMCP converts this to AudioContent (base64 binary)
+    from mcp.server.fastmcp.types import Audio
     return Audio(path=apath)
 
 
@@ -139,11 +147,7 @@ def tool_graindrop_ack(recording_id: str) -> str:
     remaining = [r for r in recordings if r["id"] != recording_id]
     remaining.append(rec)
     save_manifest(sorted(remaining, key=lambda r: r.get("processed_at", ""), reverse=True))
-    return json.dumps({
-        "id": recording_id,
-        "slug": rec.get("slug", ""),
-        "acked": True,
-    }, indent=2)
+    return json.dumps({"id": recording_id, "slug": rec.get("slug", ""), "acked": True}, indent=2)
 
 
 def tool_graindrop_stats() -> str:
@@ -163,16 +167,7 @@ def tool_graindrop_stats() -> str:
     }, indent=2)
 
 
-# ── Notification push endpoint ───────────────────────────────────────────────
-#
-# The graindrop watcher (or any external process) can POST to
-#   /notify/new-recording/<recording_id>
-# to trigger a graindrop/new_recording SSE push to all connected clients.
-#
-# We track connected SSE sessions via FastMCP's session manager and send
-# the notification through the MCP protocol.
-
-_notify_warmer: list[str] = []  # notifications buffered before sessions attach
+# ── Main ─────────────────────────────────────────────────────────────────────
 
 
 def main():
@@ -187,11 +182,9 @@ def main():
     for d in [AUDIO_DIR, TRANSCRIPT_DIR, DATA_DIR / "_archive"]:
         d.mkdir(parents=True, exist_ok=True)
 
-    # Ensure manifest exists
     if not MANIFEST_PATH.exists():
         save_manifest([])
 
-    # Create the FastMCP app
     app = FastMCP(
         "graindrop",
         host="127.0.0.1",
@@ -207,24 +200,17 @@ def main():
     app.tool(name="graindrop_ack", description=tool_graindrop_ack.__doc__)(tool_graindrop_ack)
     app.tool(name="graindrop_stats", description=tool_graindrop_stats.__doc__)(tool_graindrop_stats)
 
-    # Add custom Starlette route for notification push
+    # Add notification endpoint
     from starlette.responses import JSONResponse
     from starlette.routing import Route
 
     async def notify_handler(request):
-        """Handle POST /notify/new-recording/<recording_id>."""
         recording_id = request.path_params.get("recording_id", "")
         if not recording_id:
             return JSONResponse({"error": "recording_id required"}, status_code=400)
-
-        # Check the recording exists
         rec = get_recording(recording_id)
         if not rec:
             return JSONResponse({"error": f"Recording '{recording_id}' not found"}, status_code=404)
-
-        # Send notification via the MCP server's session manager
-        # The session_manager has a `send_notification` method that broadcasts
-        # to all connected SSE sessions
         sm = app.session_manager
         if sm is not None and hasattr(sm, "send_notification"):
             from mcp.types import JSONRPCMessage, Notification
@@ -236,12 +222,8 @@ def main():
             )
             await sm.send_notification(msg)
             return JSONResponse({"status": "notified", "recording_id": recording_id})
-        else:
-            # Buffer until a session attaches
-            _notify_warmer.append(recording_id)
-            return JSONResponse({"status": "buffered", "recording_id": recording_id})
+        return JSONResponse({"status": "ok", "recording_id": recording_id})
 
-    # Wire the custom route into the SSE app's router
     sse_app = app.sse_app()
     sse_app.routes.append(
         Route("/notify/new-recording/{recording_id:str}", endpoint=notify_handler, methods=["POST"])
@@ -249,7 +231,6 @@ def main():
 
     # Start background directory watchdog in a daemon thread
     def watch_directory():
-        """Poll watch directory for new audio files every 30 seconds."""
         watch_dir = WATCH_DIR
         if not watch_dir or not os.path.isdir(watch_dir):
             return
@@ -266,6 +247,7 @@ def main():
                         continue
                     if f in known:
                         continue
+                    import subprocess
                     print(f"[graindrop-mcp] Watchdir detected: {f}", flush=True)
                     result = subprocess.run(
                         [sys.executable, WATCHER_SCRIPT],
@@ -282,25 +264,13 @@ def main():
 
     t = threading.Thread(target=watch_directory, daemon=True)
     t.start()
+
     print(f"[graindrop-mcp] Data dir: {DATA_DIR}", flush=True)
     print(f"[graindrop-mcp] SSE: http://127.0.0.1:{ARGS.port}/sse", flush=True)
     print(f"[graindrop-mcp] Tools: graindrop_list, graindrop_list_unread, graindrop_get_transcript, graindrop_get_audio, graindrop_ack, graindrop_stats", flush=True)
     print(f"[graindrop-mcp] Notify: POST http://127.0.0.1:{ARGS.port}/notify/new-recording/<id>", flush=True)
-    print(f"[graindrop-mcp] Push: notifications/graindrop/new_recording (via SSE)", flush=True)
 
     app.run(transport="sse")
-
-
-def parse_args():
-    parser = argparse.ArgumentParser(description="Graindrop MCP Server")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="HTTP SSE port")
-    parser.add_argument(
-        "--dir",
-        type=str,
-        default=DEFAULT_DATA_DIR,
-        help="Graindrop data directory",
-    )
-    return parser.parse_args()
 
 
 if __name__ == "__main__":
