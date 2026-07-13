@@ -1,0 +1,15 @@
+Metadata-Version: 2.4
+Name: graindrop
+Version: 0.1.0
+Summary: Audio capture pipeline — transcribe voice memos and serve audio+transcript via MCP
+Home-page: https://github.com/stuartmhannon/graindrop
+License: MIT
+Requires-Python: >=3.10
+License-File: LICENSE
+Requires-Dist: mcp>=1.0.0
+Dynamic: home-page
+Dynamic: license
+Dynamic: license-file
+Dynamic: requires-dist
+Dynamic: requires-python
+Dynamic: summary
